@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import { AuthGate } from "./AuthGate";
 import { json, request } from "./repositoryApi";
+import userEvent from "@testing-library/user-event";
 
 afterEach(() => {
   cleanup();
@@ -70,4 +71,50 @@ it("requires terminal pairing before rendering privileged UI and sends CSRF on m
   );
   await expect(request("/api/v1/repository")).rejects.toThrow();
   expect(await screen.findByLabelText("Pairing secret")).toBeTruthy();
+});
+
+it("does not restore a revoked session from a late session response", async () => {
+  let resolve!: (response: Response) => void;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(
+      () =>
+        new Promise<Response>((done) => {
+          resolve = done;
+        }),
+    ),
+  );
+  render(
+    <AuthGate>
+      <p>Privileged workspace</p>
+    </AuthGate>,
+  );
+  window.dispatchEvent(new Event("cie-auth-required"));
+  resolve(new Response(JSON.stringify({ csrf: "stale" }), { status: 200 }));
+  expect(await screen.findByLabelText("Pairing secret")).toBeTruthy();
+  expect(screen.queryByText("Privileged workspace")).toBeNull();
+});
+
+it("keeps the current session if logout fails", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) =>
+      url.endsWith("/logout")
+        ? new Response(JSON.stringify({ error: { code: "CSRF_DENIED" } }), {
+            status: 403,
+          })
+        : new Response(JSON.stringify({ csrf: "current" }), { status: 200 }),
+    ),
+  );
+  render(
+    <AuthGate>
+      <p>Privileged workspace</p>
+    </AuthGate>,
+  );
+  await screen.findByText("Privileged workspace");
+  await userEvent
+    .setup()
+    .click(screen.getByRole("button", { name: "Log out" }));
+  expect(await screen.findByText(/Log out failed/i)).toBeTruthy();
+  expect(screen.getByText("Privileged workspace")).toBeTruthy();
 });

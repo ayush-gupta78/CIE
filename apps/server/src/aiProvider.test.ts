@@ -413,6 +413,21 @@ it("sends one bounded request without automatic retries to a compatible local se
   }
 });
 
+it("identifies a malformed successful provider response separately from network failure", async () => {
+  const server = await serve((_req, res) => res.end("not JSON"));
+  try {
+    await expect(
+      callProvider(
+        validateProviderConfig({ ...local, endpoint: server.endpoint }),
+        messages as Parameters<typeof callProvider>[1],
+        new AbortController().signal,
+      ),
+    ).rejects.toMatchObject({ code: "AI_RESPONSE_INVALID" });
+  } finally {
+    await server.close();
+  }
+});
+
 it("rejects remote SSRF destinations and URL credential leaks", () => {
   for (const endpoint of [
     "https://127.0.0.1/x",
@@ -480,6 +495,65 @@ it.each([
     ).catch((error: unknown) => error);
     expect(error).toMatchObject({ code });
     expect(String(error)).not.toContain("credential text must not escape");
+  } finally {
+    await server.close();
+  }
+});
+
+it.each([
+  [400, "AI_BAD_REQUEST"],
+  [402, "AI_QUOTA"],
+  [422, "AI_BAD_REQUEST"],
+])(
+  "classifies provider HTTP %i without disclosing its body",
+  async (status, code) => {
+    let calls = 0;
+    const server = await serve((_req, res) => {
+      calls++;
+      res.statusCode = status;
+      res.end("private provider response");
+    });
+    try {
+      const config = validateProviderConfig({
+        ...local,
+        endpoint: server.endpoint,
+      });
+      const error = await callProvider(
+        config,
+        messages as Parameters<typeof callProvider>[1],
+        new AbortController().signal,
+      ).catch((issue: unknown) => issue);
+      const discovery = await discoverModels(
+        config,
+        new AbortController().signal,
+      ).catch((issue: unknown) => issue);
+      for (const issue of [error, discovery]) {
+        expect(issue).toMatchObject({ code });
+        expect(String(issue)).not.toContain("private provider response");
+      }
+      expect(calls).toBe(2);
+    } finally {
+      await server.close();
+    }
+  },
+);
+
+it("preserves a valid Retry-After interval without retrying the provider", async () => {
+  let calls = 0;
+  const server = await serve((_req, res) => {
+    calls++;
+    res.statusCode = 429;
+    res.setHeader("Retry-After", "2");
+    res.end("private response");
+  });
+  try {
+    const error = await callProvider(
+      validateProviderConfig({ ...local, endpoint: server.endpoint }),
+      messages as Parameters<typeof callProvider>[1],
+      new AbortController().signal,
+    ).catch((issue: unknown) => issue);
+    expect(error).toMatchObject({ code: "AI_RATE_LIMIT", retryAfter: 2 });
+    expect(calls).toBe(1);
   } finally {
     await server.close();
   }

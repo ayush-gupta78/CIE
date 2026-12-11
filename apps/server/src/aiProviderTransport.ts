@@ -86,7 +86,7 @@ export async function post(
   body: object | string,
   signal: AbortSignal,
   discovery?: { pageToken?: string },
-): Promise<{ status: number; text: string }> {
+): Promise<{ status: number; text: string; retryAfter?: number }> {
   const url = new URL(config.endpoint);
   // Compatible discovery is restricted to the documented sibling endpoint;
   // never infer a host or replace arbitrary paths carrying credentials.
@@ -179,12 +179,22 @@ export async function post(
             reject(new Error("AI response too large."));
           } else chunks.push(chunk);
         });
-        res.on("end", () =>
+        res.on("end", () => {
+          const raw = res.headers?.["retry-after"];
+          const seconds =
+            typeof raw === "string" && /^\d{1,5}$/.test(raw)
+              ? Number(raw)
+              : typeof raw === "string"
+                ? Math.ceil((Date.parse(raw) - Date.now()) / 1000)
+                : 0;
           resolve({
             status: res.statusCode ?? 502,
             text: Buffer.concat(chunks).toString("utf8"),
-          }),
-        );
+            ...(Number.isFinite(seconds) && seconds > 0 && seconds <= 3600
+              ? { retryAfter: seconds }
+              : {}),
+          });
+        });
         res.on("error", () => reject(unavailable()));
       },
     );

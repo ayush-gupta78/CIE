@@ -47,6 +47,7 @@ export class ProviderError extends Error {
     public status: number,
     public code: string,
     message: string,
+    public retryAfter?: number,
   ) {
     super(message);
   }
@@ -54,7 +55,13 @@ export class ProviderError extends Error {
 
 const unavailable = () => new Error("AI provider unavailable.");
 const invalid = () => new Error("Invalid AI provider configuration.");
-function checkStatus(status: number) {
+function checkStatus(status: number, retryAfter?: number) {
+  if (status === 400 || status === 422)
+    throw new ProviderError(
+      502,
+      "AI_BAD_REQUEST",
+      "Provider rejected the model or request format. Check the selected model and endpoint.",
+    );
   if (status === 401)
     throw new ProviderError(
       502,
@@ -73,11 +80,18 @@ function checkStatus(status: number) {
       "AI_NOT_FOUND",
       "AI provider resource not found. Check the model and endpoint.",
     );
+  if (status === 402)
+    throw new ProviderError(
+      402,
+      "AI_QUOTA",
+      "Provider billing or quota restriction. Review the provider account before retrying.",
+    );
   if (status === 429)
     throw new ProviderError(
       429,
       "AI_RATE_LIMIT",
       "AI provider rate limit reached. Wait and try again.",
+      retryAfter,
     );
   if (status < 200 || status >= 300) throw unavailable();
 }
@@ -328,7 +342,7 @@ export async function callProvider(
     );
   const result = await post(config, serialized, signal);
   // Never follow redirects or surface provider text: it may contain secrets or URLs.
-  checkStatus(result.status);
+  checkStatus(result.status, result.retryAfter);
   try {
     const value: unknown = JSON.parse(result.text);
     if (config.protocol === "gemini") {
@@ -419,7 +433,11 @@ export async function callProvider(
     return JSON.parse(content) as unknown;
   } catch (error) {
     if (error instanceof ProviderError) throw error;
-    throw new Error("AI response invalid.");
+    throw new ProviderError(
+      502,
+      "AI_RESPONSE_INVALID",
+      "AI response invalid.",
+    );
   }
 }
 
@@ -441,7 +459,7 @@ export async function discoverModels(
   let token: string | undefined;
   for (let page = 0; page < 5; page++) {
     const result = await post(config, {}, signal, { pageToken: token });
-    checkStatus(result.status);
+    checkStatus(result.status, result.retryAfter);
     let data: {
       models?: {
         name?: unknown;

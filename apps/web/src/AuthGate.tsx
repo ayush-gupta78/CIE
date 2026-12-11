@@ -1,4 +1,10 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
 import { setCsrf } from "./repositoryApi";
 
 type State = "checking" | "pair" | "ready" | "offline";
@@ -7,9 +13,12 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const [state, setState] = useState<State>("checking");
   const [secret, setSecret] = useState("");
   const [message, setMessage] = useState("");
+  const authVersion = useRef(0);
   useEffect(() => {
     let current = true;
+    const version = authVersion.current;
     const revoked = () => {
+      authVersion.current++;
       updateAuthCsrf("");
       setState("pair");
     };
@@ -17,18 +26,18 @@ export function AuthGate({ children }: { children: ReactNode }) {
     fetch("/api/v1/auth/session", { cache: "no-store" })
       .then(async (response) => {
         if (response.status === 401) {
-          if (current) setState("pair");
+          if (current && authVersion.current === version) setState("pair");
           return;
         }
         if (!response.ok) throw new Error("Local API offline");
         const body = (await response.json()) as { csrf: string };
-        if (current) {
+        if (current && authVersion.current === version) {
           updateAuthCsrf(body.csrf);
           setState("ready");
         }
       })
       .catch(() => {
-        if (current) setState("offline");
+        if (current && authVersion.current === version) setState("offline");
       });
     return () => {
       current = false;
@@ -107,14 +116,21 @@ export function AuthGate({ children }: { children: ReactNode }) {
               "X-CIE-CSRF": csrfValue(),
             },
             body: "{}",
-          }).finally(() => {
-            updateAuthCsrf("");
-            setState("pair");
-          });
+          })
+            .then((response) => {
+              if (!response.ok) throw new Error("Logout failed");
+              authVersion.current++;
+              updateAuthCsrf("");
+              setState("pair");
+            })
+            .catch(() =>
+              setMessage("Log out failed. Check the local API and retry."),
+            );
         }}
       >
         Log out
       </button>
+      {message && <p role="status">{message}</p>}
     </>
   );
 }

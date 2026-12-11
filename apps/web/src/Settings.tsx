@@ -9,6 +9,7 @@ import {
   type AiConfig,
 } from "./aiApi";
 import type { Connection } from "./useLocalHealth";
+import { ApiError } from "./repositoryApi";
 
 const openAi = {
   providerName: "OpenAI",
@@ -50,6 +51,7 @@ export function Settings({
   const [enabled, setEnabled] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const [diagnostic, setDiagnostic] = useState("");
   const [tested, setTested] = useState(false);
   const [manualModel, setManualModel] = useState(false);
   const [discovered, setDiscovered] = useState<string[]>([]);
@@ -222,6 +224,9 @@ export function Settings({
     setDiscoveryValid(false);
     setBusy(true);
     setMessage("");
+    setDiagnostic("");
+    let stage = "configuration";
+    let changed = false;
     const payload = {
       enabled: true,
       consent: true,
@@ -252,12 +257,14 @@ export function Settings({
           consent: false,
         });
         setConfig(staged);
+        changed = true;
       }
       const result = await putAiConfig({
         ...payload,
         ...(key ? { apiKey: key } : {}),
       });
       setConfig(result);
+      changed = true;
       setEnabled(result.enabled);
       setConsent(result.consent);
       setKey("");
@@ -305,9 +312,17 @@ export function Settings({
       ) {
         let catalog: Awaited<ReturnType<typeof discoverAiModels>>;
         try {
+          stage = "discovery";
           catalog = await discoverAiModels();
         } catch (issue) {
-          if (!flexible) throw issue;
+          if (
+            !flexible ||
+            !(issue instanceof ApiError) ||
+            !["UNAVAILABLE", "AI_UNAVAILABLE", "INVALID_RESPONSE"].includes(
+              issue.code,
+            )
+          )
+            throw issue;
           setManualFallback(true);
           setDiscovered([]);
           setDiscoveryTruncated(false);
@@ -347,6 +362,7 @@ export function Settings({
             "No supported model was found. Choose a discovered model manually in Advanced settings and reconnect. Connection not verified.",
           );
         if (model !== result.model) {
+          stage = "model selection";
           const updated = await putAiConfig({ ...payload, model });
           if (
             !updated.enabled ||
@@ -360,10 +376,47 @@ export function Settings({
         }
         setDiscoveryValid(true);
       }
+      stage = "synthetic test";
       await testAiConfig();
       setTested(true);
       setMessage("Provider connection succeeded.");
     } catch (issue) {
+      const code =
+        issue instanceof ApiError ? issue.code : "AI_MODEL_SELECTION";
+      let host = "invalid";
+      try {
+        const value = new URL(draft.endpointUrl).hostname;
+        if (
+          (value === "[::1]" || /^[a-z0-9.-]{1,253}$/i.test(value)) &&
+          (!key || !value.includes(key))
+        )
+          host = value;
+      } catch {
+        // Invalid destinations are reported without reflecting their input.
+      }
+      const model =
+        /^[a-zA-Z0-9._:/-]{1,128}$/.test(draft.model) &&
+        (!key || !draft.model.includes(key))
+          ? draft.model
+          : "omitted";
+      const contact = [
+        "AI_AUTH",
+        "AI_FORBIDDEN",
+        "AI_NOT_FOUND",
+        "AI_BAD_REQUEST",
+        "AI_QUOTA",
+        "AI_RATE_LIMIT",
+        "AI_INCOMPLETE",
+        "AI_SAFETY",
+        "AI_RESPONSE_INVALID",
+      ].includes(code)
+        ? "provider responded"
+        : stage === "configuration" || stage === "model selection"
+          ? "before provider contact"
+          : "provider contact unknown";
+      setDiagnostic(
+        `Stage: ${stage}; provider: ${preset}; destination: ${host}; model: ${model}; local HTTP: ${issue instanceof ApiError ? (issue.status ?? "unknown") : "none"}; code: ${code}; ${contact}; configuration: ${changed ? "changed" : "unchanged"}.`,
+      );
       setMessage(
         issue instanceof Error ? issue.message : "Provider connection failed.",
       );
@@ -735,6 +788,7 @@ export function Settings({
         </form>
         {tested && connection === "connected" && <p>Connection: verified</p>}
         {message && <p role="status">{message}</p>}
+        {diagnostic && <p className="ai-diagnostic">{diagnostic}</p>}
       </section>
     </section>
   );

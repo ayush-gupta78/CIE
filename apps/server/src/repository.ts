@@ -915,6 +915,7 @@ export function registerRepositoryRoutes(
   let aiBusy = false;
   let aiConnection: "untested" | "verified" | "failed" = "untested";
   let aiLast = 0;
+  let aiRetryAt = 0;
   let aiLastDiscovery = false;
   let aiGeneration = 0;
   let aiController: AbortController | null = null;
@@ -974,6 +975,7 @@ export function registerRepositoryRoutes(
     );
   const aiRun = async <T>(
     reply: {
+      header: (name: string, value: string) => unknown;
       raw: {
         writableEnded: boolean;
         on: (event: string, fn: () => void) => void;
@@ -983,6 +985,17 @@ export function registerRepositoryRoutes(
     work: (signal: AbortSignal) => Promise<T>,
     kind: "discovery" | "test" | "ask" = "ask",
   ): Promise<T> => {
+    if (Date.now() < aiRetryAt) {
+      reply.header(
+        "Retry-After",
+        String(Math.ceil((aiRetryAt - Date.now()) / 1000)),
+      );
+      throw new RepoError(
+        429,
+        "AI_RATE_LIMIT",
+        "Wait for the provider retry interval.",
+      );
+    }
     if (
       aiBusy ||
       (Date.now() - aiLast < 1000 && !(kind === "test" && aiLastDiscovery))
@@ -1019,8 +1032,13 @@ export function registerRepositoryRoutes(
         throw new RepoError(409, "AI_CANCELLED", "AI request cancelled.");
       }
       if (error instanceof RepoError) throw error;
-      if (error instanceof ProviderError)
+      if (error instanceof ProviderError) {
+        if (error.code === "AI_RATE_LIMIT" && error.retryAfter) {
+          aiRetryAt = Date.now() + error.retryAfter * 1000;
+          reply.header("Retry-After", String(error.retryAfter));
+        }
         throw new RepoError(error.status, error.code, error.message);
+      }
       throw new RepoError(
         503,
         "AI_UNAVAILABLE",
@@ -1160,6 +1178,7 @@ export function registerRepositoryRoutes(
     if (value.local !== undefined && value.local !== (next.preset === "local"))
       throw invalid();
     aiGeneration++;
+    if (destinationChanged) aiRetryAt = 0;
     approval.clear();
     pendingAnswer = undefined;
     aiConnection = "untested";

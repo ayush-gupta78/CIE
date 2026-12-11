@@ -45,7 +45,24 @@ const messages: Record<string, string> = {
   AI_TIMEOUT: "AI provider request timed out. Try again later.",
   AI_CANCELLED: "AI provider request was cancelled.",
   AI_AUTH: "AI provider rejected the configured credentials. Review Settings.",
+  AI_FORBIDDEN:
+    "AI provider denied access. Check account permissions and model access.",
+  AI_NOT_FOUND:
+    "AI model or endpoint was not found. Check both before retrying.",
+  AI_BAD_REQUEST: "AI provider rejected the selected model or request format.",
+  AI_RESPONSE_INVALID:
+    "AI provider returned an unsupported response. Check model compatibility.",
+  AI_QUOTA:
+    "AI provider billing or quota restriction. Review your account before retrying.",
   AI_RATE_LIMIT: "AI provider rate limit reached. Wait before asking again.",
+  AI_NOT_CONNECTED:
+    "Provider connection is not verified. Test it in Settings first.",
+  AI_APPROVAL_INVALID:
+    "Assistant approval expired or settings changed. Preview again.",
+  CSRF_DENIED:
+    "Local session security check failed. Reload the page and try again; this is not an API-key error.",
+  AUTH_REQUIRED:
+    "Local browser session expired or the server restarted. Pair this browser again; your API key was not tested.",
   UNAVAILABLE:
     "Local directory is unavailable. Retry or choose another directory.",
 };
@@ -53,6 +70,7 @@ export class ApiError extends Error {
   constructor(
     public code: string,
     message: string,
+    public status?: number,
   ) {
     super(message);
   }
@@ -130,6 +148,7 @@ export async function request(
     throw new ApiError(
       code,
       messages[code] ?? "Local request failed. Retry shortly.",
+      response.status,
     );
   }
   return data;

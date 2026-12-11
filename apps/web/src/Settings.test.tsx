@@ -607,6 +607,50 @@ it("requires a deliberate manual OpenAI retry when discovery is unavailable", as
   ).toHaveLength(1);
 });
 
+it("keeps a discovery authentication denial distinct from missing discovery", async () => {
+  const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith("/models"))
+      return {
+        ok: false,
+        status: 502,
+        json: async () => ({ error: { code: "AI_AUTH" } }),
+      };
+    return {
+      ok: true,
+      json: async () =>
+        url.endsWith("/providers")
+          ? { providers: [] }
+          : init?.method === "PUT"
+            ? { ...initial, enabled: true }
+            : initial,
+    };
+  });
+  vi.stubGlobal("fetch", fetcher);
+  const user = userEvent.setup();
+  render(
+    <Settings
+      version="1"
+      statusText="Connected"
+      connection="connected"
+      check={() => {}}
+    />,
+  );
+  await waitFor(() =>
+    expect(
+      screen.getByRole<HTMLInputElement>("checkbox", { name: /consent/i })
+        .checked,
+    ).toBe(true),
+  );
+  await user.click(screen.getByRole("button", { name: "Connect assistant" }));
+  await waitFor(() =>
+    expect(screen.getByRole("status").textContent).toMatch(/credentials/i),
+  );
+  expect(screen.queryByText(/discovery unavailable/i)).toBeNull();
+  expect(
+    fetcher.mock.calls.filter(([url]) => url.endsWith("/test")),
+  ).toHaveLength(0);
+});
+
 it.each(["custom", "local"])(
   "permits a deliberate %s override after discovery fails without retrying discovery",
   async (preset) => {
